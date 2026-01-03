@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Webinar Payment</title>
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+
+<body>
+<h2>Webinar Payment Test</h2>
+
+<!-- Simple price summary -->
+<div id="priceSummary" style="margin-bottom: 16px; font-family: Arial, sans-serif;">
+    <!-- Filled dynamically after order creation -->
+</div>
+
+<button id="payBtn">Pay Now</button>
+
+<script>
+// Read registration_id from query param (?registration_id=SecurReg001)
+// Returns the raw string (e.g. "SecurReg001" or "30") or null if missing
+function getRegistrationId() {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get("registration_id");
+    if (fromQuery && fromQuery.trim() !== "") return fromQuery.trim();
+    return null;
+}
+
+document.getElementById("payBtn").onclick = async function () {
+
+    const regId = getRegistrationId();
+    if (!regId) {
+        alert("Registration ID missing. Please provide ?registration_id=SecurReg004 in the URL.");
+        return;
+    }
+
+    // STEP 1: Create (or reuse) Razorpay Order from backend
+    const url = `http://127.0.0.1:8000/registrations/${encodeURIComponent(regId)}/create-order`;
+    const orderRes = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+    });
+
+    if (!orderRes.ok) {
+        const text = await orderRes.text();
+        alert("Failed to create order. See console for details.");
+        console.error("Order create error:", orderRes.status, text);
+        return;
+    }
+
+    const orderData = await orderRes.json();
+    console.log("Order:", orderData);
+
+    // If already paid, don't open checkout
+    if (orderData.status === "paid") {
+        let msg = "Payment already completed for this registration.";
+        if (orderData.registration_id) msg += `\nRegistration: ${orderData.registration_id}`;
+        if (orderData.order_id) msg += `\nOrder: ${orderData.order_id}`;
+        if (orderData.razorpay_payment_id) msg += `\nPayment: ${orderData.razorpay_payment_id}`;
+        if (orderData.receipt_url) msg += `\nReceipt: ${orderData.receipt_url}`;
+        alert(msg);
+        return;
+    }
+
+    if (!orderData.order_id) {
+        alert("Order ID not received from server.");
+        return;
+    }
+
+    // Show base amount + GST + total on UI
+    const priceDiv = document.getElementById("priceSummary");
+    const base = Number(orderData.base_amount || 0);
+    const gst = Number(orderData.gst || 0);
+    const total = Number(orderData.total_amount || 0);
+
+    priceDiv.innerHTML = `
+        <p><strong>Registration:</strong> ${orderData.registration_id || regId}</p>
+        <p><strong>Base Amount:</strong> ₹${base.toFixed(2)}</p>
+        <p><strong>GST (18%):</strong> ₹${gst.toFixed(2)}</p>
+        <p><strong>Total Payable:</strong> <strong>₹${total.toFixed(2)}</strong></p>
+    `;
+
+    // STEP 2: Razorpay Checkout Options
+    var options = {
+        key: orderData.razorpay_key_id,
+        currency: orderData.currency || "INR",
+        name: "Webinar Registration",
+        description: "Webinar Payment",
+        order_id: orderData.order_id,
+
+        // SUCCESS HANDLER
+        handler: async function (response) {
+            console.log("Payment Success:", response);
+
+            // STEP 3: Verify Payment with backend
+            try {
+                const verifyRes = await fetch("http://127.0.0.1:8000/payments/verify", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        razorpay_order_id: response.razorpay_order_id,
+                        razorpay_payment_id: response.razorpay_payment_id,
+                        razorpay_signature: response.razorpay_signature
+                    })
+                });
+
+                const verifyData = await verifyRes.json();
+                console.log("Verified:", verifyData);
+
+                if (!verifyRes.ok) {
+                    alert(
+                        "Payment verification failed: " +
+                        (verifyData.detail || verifyData.message || "Unknown error")
+                    );
+                    return;
+                }
+
+                // Show success + receipt URL if provided
+                let msg = "Payment Successful! ✅";
+                if (verifyData.receipt_url) {
+                    msg += "\n\nDownload your receipt here:\n" + verifyData.receipt_url;
+                }
+                if (verifyData.registration_id) {
+                    msg += "\n\nRegistration: " + verifyData.registration_id;
+                }
+                alert(msg);
+            } catch (err) {
+                console.error("Error verifying payment:", err);
+                alert("Error while verifying payment.");
+            }
+        },
+
+        theme: { color: "#3399cc" }
+    };
+
+    var rzp = new Razorpay(options);
+
+    // ------------------------------------------------------------------
+    // PAYMENT FAILED HANDLER  → calls /payments/failed
+    // ------------------------------------------------------------------
+    rzp.on("payment.failed", async function (response) {
+        console.log("Payment Failed:", response);
+
+        const error = response.error || {};
+        const metadata = error.metadata || {};
+
+        const failPayload = {
+            registration_id: orderData.registration_id || regId,
+            razorpay_order_id: metadata.order_id || orderData.order_id,
+            razorpay_payment_id: metadata.payment_id || null,
+            code: error.code || "",
+            reason: error.reason || "",
+            description: error.description || "",
+            source: error.source || "",
+            step: error.step || ""
+        };
+
+        try {
+            const failRes = await fetch("http://127.0.0.1:8000/payments/failed", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(failPayload)
+            });
+
+            const failData = await failRes.json();
+            console.log("Failure recorded:", failData);
+        } catch (e) {
+            console.error("Error sending failure payload:", e);
+        }
+
+        alert(
+            "Payment Failed: " +
+            (error.description || "Something went wrong. Please try again.")
+        );
+    });
+
+    // Open Razorpay checkout
+    rzp.open();
+};
+</script>
+
+</body>
+</html>
+
+
+
+<!--<!DOCTYPE html>-->
+<!--<html>-->
+<!--<head>-->
+<!--    <title>Webinar Payment</title>-->
+<!--    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>-->
+<!--</head>-->
+
+<!--<body>-->
+<!--<h2>Webinar Payment Test</h2>-->
+<!--<button id="payBtn">Pay Now</button>-->
+
+<!--<script>-->
+<!--document.getElementById("payBtn").onclick = async function () {-->
+
+<!--    const regId = 15;   // your registration ID-->
+
+<!--    // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--    // STEP 1: Create Razorpay Order-->
+<!--    // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--    const orderRes = await fetch(`http://192.168.0.151:8000/registrations/${regId}/create-order`, {-->
+<!--        method: "POST",-->
+<!--        headers: { "Content-Type": "application/json" }-->
+<!--    });-->
+
+<!--    if (!orderRes.ok) {-->
+<!--        alert("Failed to create order");-->
+<!--        return;-->
+<!--    }-->
+
+<!--    const orderData = await orderRes.json();-->
+<!--    console.log("Order:", orderData);-->
+
+<!--    // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--    // STEP 2: Checkout Options-->
+<!--    // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--    var options = {-->
+<!--        "key": orderData.razorpay_key_id,-->
+<!--        "amount": orderData.amount * 100,-->
+<!--        "currency": "INR",-->
+<!--        "name": "Webinar Registration",-->
+<!--        "description": "Webinar Payment",-->
+<!--        "order_id": orderData.order_id,-->
+
+<!--        // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--        // SUCCESS HANDLER-->
+<!--        // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--        "handler": async function (response) {-->
+<!--            console.log("Payment Success:", response);-->
+
+<!--            // Verify on backend-->
+<!--            const verifyRes = await fetch("http://192.168.0.151:8000/payments/verify", {-->
+<!--                method: "POST",-->
+<!--                headers: { "Content-Type": "application/json" },-->
+<!--                body: JSON.stringify({-->
+<!--                    razorpay_order_id: response.razorpay_order_id,-->
+<!--                    razorpay_payment_id: response.razorpay_payment_id,-->
+<!--                    razorpay_signature: response.razorpay_signature-->
+<!--                })-->
+<!--            });-->
+
+<!--            const verifyData = await verifyRes.json();-->
+<!--            console.log("Verification Response:", verifyData);-->
+
+<!--            if (verifyRes.ok) {-->
+<!--                alert("Payment Successful! Receipt sent to your email.");-->
+<!--            } else {-->
+<!--                alert("Payment Verified but an issue occurred!");-->
+<!--            }-->
+<!--        },-->
+
+<!--        // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--        // PAYMENT FAILURE HANDLER-->
+<!--        // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--        "modal": {-->
+<!--            "ondismiss": async function () {-->
+<!--                // User closed popup without paying-->
+<!--                console.log("Payment popup closed by user");-->
+
+<!--                // Send failure to backend-->
+<!--                await fetch("http://192.168.0.151:8000/payments/failed", {-->
+<!--                    method: "POST",-->
+<!--                    headers: { "Content-Type": "application/json" },-->
+<!--                    body: JSON.stringify({-->
+<!--                        registration_id: regId,-->
+<!--                        code: "popup_closed",-->
+<!--                        reason: "User dismissed Razorpay popup",-->
+<!--                        description: "Payment window closed without completing payment",-->
+<!--                        source: "customer",-->
+<!--                        step: "payment_initiation",-->
+<!--                        razorpay_order_id: orderData.order_id,-->
+<!--                        razorpay_payment_id: null-->
+<!--                    })-->
+<!--                });-->
+
+<!--                alert("Payment cancelled by user.");-->
+<!--            }-->
+<!--        },-->
+
+<!--        // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--        // FAILURE CALLBACK (Razorpay)-->
+<!--        // -&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;&#45;-->
+<!--        "callback_url": "",-->
+<!--        "theme": { "color": "#3399cc" }-->
+<!--    };-->
+
+<!--    var rzp = new Razorpay(options);-->
+
+<!--    // Razorpay built-in failure event-->
+<!--    rzp.on('payment.failed', async function (response){-->
+<!--        console.log("Payment Failed:", response);-->
+
+<!--        await fetch("http://192.168.0.151:8000/payments/failed", {-->
+<!--            method: "POST",-->
+<!--            headers: { "Content-Type": "application/json" },-->
+<!--            body: JSON.stringify({-->
+<!--                registration_id: regId,-->
+<!--                code: response.error.code,-->
+<!--                reason: response.error.reason,-->
+<!--                description: response.error.description,-->
+<!--                source: response.error.source,-->
+<!--                step: response.error.step,-->
+<!--                razorpay_order_id: response.error.metadata.order_id,-->
+<!--                razorpay_payment_id: response.error.metadata.payment_id-->
+<!--            })-->
+<!--        });-->
+
+<!--        alert("Payment Failed!");-->
+<!--    });-->
+
+<!--    rzp.open();-->
+<!--};-->
+<!--</script>-->
+
+<!--</body>-->
+<!--</html>-->
