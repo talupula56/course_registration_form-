@@ -88,7 +88,7 @@ def bulk_create_courses(
 
     # Check duplicates inside request
     if len(set(names)) != len(names):
-        raise HTTPException(400, "Duplicate course names found in request body")
+        raise HTTPException(400, "Duplicate course names found")
 
     # Find existing (case-insensitive)
     existing_rows = (
