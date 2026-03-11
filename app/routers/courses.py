@@ -110,12 +110,12 @@ def bulk_create_courses(
 
     # CASE: All courses already exist
     if not to_create:
-        response["message"] = "All provided courses already exist. No new courses added."
+        response["message"] = "All provided courses already exist."
         response["skipped"] = [c.course_name for c in courses]
         return response
 
     # Get last course ID
-    last = db.query(Course).order_by(Course.course_id.desc()).first()
+    last = db.query(Course).order_by(Course.course_id.desc()).first()     
     last_num = int(last.course_id[1:]) if last else 0
 
     new_courses = []
